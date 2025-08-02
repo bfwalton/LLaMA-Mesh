@@ -57,6 +57,9 @@ h1 {
 # Load the tokenizer and model
 model_path = "Zhengyi/LLaMA-Mesh"
 tokenizer = AutoTokenizer.from_pretrained(model_path)
+# Set pad_token_id to eos_token_id if not set
+if tokenizer.pad_token_id is None:
+    tokenizer.pad_token_id = tokenizer.eos_token_id
 model = AutoModelForCausalLM.from_pretrained(model_path, device_map="auto")
 terminators = [
     tokenizer.eos_token_id,
@@ -140,15 +143,20 @@ def chat_llama3_8b(message: str,
 
     input_ids = tokenizer.apply_chat_template(conversation, return_tensors="pt").to(model.device)
     
-    streamer = TextIteratorStreamer(tokenizer, timeout=10.0, skip_prompt=True, skip_special_tokens=True)
+    # Create attention mask
+    attention_mask = (input_ids != tokenizer.pad_token_id).long()
+    
+    streamer = TextIteratorStreamer(tokenizer, timeout=60.0, skip_prompt=True, skip_special_tokens=True)
 
     generate_kwargs = dict(
-        input_ids= input_ids,
+        input_ids=input_ids,
+        attention_mask=attention_mask,
         streamer=streamer,
         max_new_tokens=max_new_tokens,
         do_sample=True,
         temperature=temperature,
         eos_token_id=terminators,
+        pad_token_id=tokenizer.pad_token_id,
     )
     # This will enforce greedy generation (do_sample=False) when the temperature is passed 0, avoiding the crash.             
     if temperature == 0:
@@ -158,10 +166,14 @@ def chat_llama3_8b(message: str,
     t.start()
 
     outputs = []
-    for text in streamer:
-        outputs.append(text)
-        #print(outputs)
-        yield "".join(outputs)
+    try:
+        for text in streamer:
+            outputs.append(text)
+            yield "".join(outputs)
+    except Exception as e:
+        yield f"Generation error: {str(e)}"
+    finally:
+        t.join(timeout=5.0)
         
 
 # Gradio block
